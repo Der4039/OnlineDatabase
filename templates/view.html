@@ -34,7 +34,8 @@
 
 <script src="{{ url_for('static', filename='script.js') }}"></script>
 <script>
-    // 功能逻辑完整，与上一版本一致
+    const currentUserLevel = {{ user_level }};
+
     let isRunning = false;
     let countdown = 0;
     let countdownTimer = null;
@@ -54,16 +55,16 @@
     });
 
     function playBeep() {
-    try {
+        try {
             const audioCtx = new (window.AudioContext || window.webkitAudioContext)();
             const oscillator = audioCtx.createOscillator();
             const gainNode = audioCtx.createGain();
             oscillator.connect(gainNode);
             gainNode.connect(audioCtx.destination);
-            oscillator.frequency.value = 880; // 频率 880Hz
-            oscillator.type = 'sine';          // 正弦波
+            oscillator.frequency.value = 880;
+            oscillator.type = 'sine';
             gainNode.gain.setValueAtTime(0.3, audioCtx.currentTime);
-            gainNode.gain.exponentialRampToValueAtTime(0.01, audioCtx.currentTime + 0.3); // 0.3秒衰减
+            gainNode.gain.exponentialRampToValueAtTime(0.01, audioCtx.currentTime + 0.3);
             oscillator.start(audioCtx.currentTime);
             oscillator.stop(audioCtx.currentTime + 0.3);
         } catch (e) {
@@ -80,7 +81,11 @@
             if (data.error) {
                 el.innerHTML = '<span class="error">' + data.error + '</span>';
             } else {
-                const key = data.key;  // 保存 key 供后续使用
+                const key = data.key;
+                let toggleBtnHtml = '';
+                if (currentUserLevel === 2) {
+                    toggleBtnHtml = `<button id="toggleVisBtn" style="margin-left:8px; font-size:0.8rem;">切换</button>`;
+                }
                 el.innerHTML = `
                     <div style="margin: 2px 0;"><strong>key:</strong> ${key}</div>
                     <div id="valueContainer" style="display:none; margin: 2px 0;"><strong>value:</strong> ${data.value}</div>
@@ -88,7 +93,7 @@
                     <div style="margin: 2px 0;">
                         <strong>vis:</strong>
                         <span id="visStatus" class="vis-status" data-vis="${data.vis}" style="cursor:pointer; color:${data.vis === 0 ? '#27ae60' : '#e74c3c'};">${data.vis === 0 ? '可见' : '隐藏'}</span>
-                        <button id="toggleVisBtn" style="margin-left:8px; font-size:0.8rem;">切换</button>
+                        ${toggleBtnHtml}
                     </div>
                 `;
                 // 显示值按钮
@@ -103,6 +108,10 @@
                 const toggleBtn = document.getElementById('toggleVisBtn');
                 if (toggleBtn) {
                     toggleBtn.addEventListener('click', function() {
+                        if (currentUserLevel !== 2) {
+                            alert('无权限修改可见性');
+                            return;
+                        }
                         const visSpan = document.getElementById('visStatus');
                         const currentVis = parseInt(visSpan.dataset.vis);
                         const newVis = currentVis === 0 ? 1 : 0;
@@ -113,7 +122,27 @@
                                 visSpan.dataset.vis = newVis;
                                 visSpan.textContent = newVis === 0 ? '可见' : '隐藏';
                                 visSpan.style.color = newVis === 0 ? '#27ae60' : '#e74c3c';
-                                // 切换后不会自动重新抽取，用户可以手动点击“抽取”按钮刷新
+                            }
+                        });
+                    });
+                }
+                // 点击 vis 标签切换（也需权限）
+                const visSpan = document.getElementById('visStatus');
+                if (visSpan) {
+                    visSpan.addEventListener('click', function() {
+                        if (currentUserLevel !== 2) {
+                            alert('无权限修改可见性');
+                            return;
+                        }
+                        const currentVis = parseInt(this.dataset.vis);
+                        const newVis = currentVis === 0 ? 1 : 0;
+                        post('/update_vis', { db_name: db, key: key, vis: newVis }, function(res) {
+                            if (res.error) {
+                                alert('切换失败：' + res.error);
+                            } else {
+                                visSpan.dataset.vis = newVis;
+                                visSpan.textContent = newVis === 0 ? '可见' : '隐藏';
+                                visSpan.style.color = newVis === 0 ? '#27ae60' : '#e74c3c';
                             }
                         });
                     });
