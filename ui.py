@@ -2,8 +2,7 @@ import os
 import sqlite3
 import json
 import random
-from flask import Flask, render_template, request, jsonify, redirect
-
+from flask import Flask, render_template, request, jsonify, redirect, g
 from db_spawner import DatabaseSpawn
 from db_finder import DatabseFind
 from ele_add import ElementAdd
@@ -20,7 +19,38 @@ from file_processor_task import process_file_task
 
 app = Flask(__name__)
 
-# ----- 业务逻辑函数 -----
+# ----- 从环境变量读取特权 IP -----
+PRIVILEGED_IPS = set()
+for env_var in ['administor1', 'administor2']:
+    ip = os.environ.get(env_var)
+    if ip:
+        PRIVILEGED_IPS.add(ip)
+
+# ----- 获取客户端真实 IP（适配 Cloudflare Tunnel） -----
+def get_real_client_ip():
+    """从 Cloudflare 的 CF-Connecting-IP 头获取真实 IP，若无则回退"""
+    cf_ip = request.headers.get('CF-Connecting-IP')
+    if cf_ip:
+        return cf_ip
+    # 兼容其他代理
+    forwarded = request.headers.get('X-Forwarded-For')
+    if forwarded:
+        return forwarded.split(',')[0].strip()
+    return request.remote_addr
+
+# ----- 请求钩子：注入权限等级 -----
+@app.before_request
+def before_request():
+    client_ip = get_real_client_ip()
+    g.client_ip = client_ip
+    g.user_level = 2 if client_ip in PRIVILEGED_IPS else 1
+
+# ----- 上下文处理器：模板可直接使用 user_level -----
+@app.context_processor
+def inject_user_level():
+    return dict(user_level=g.get('user_level', 1), client_ip=g.get('client_ip', 'unknown'))
+
+# ----- 业务逻辑函数（保持不变） -----
 def get_db_list():
     try:
         return DatabseFind()
@@ -70,7 +100,7 @@ def modify():
 def view():
     return render_template('view.html')
 
-# API 路由
+# API 路由（公开部分）
 @app.route('/list', methods=['POST'])
 def list_dbs():
     try:
@@ -101,28 +131,6 @@ def add():
     except Exception as e:
         return jsonify({'error': str(e)})
 
-@app.route('/delete', methods=['POST'])
-def delete():
-    data = request.get_json()
-    db_name = data.get('db_name', '')
-    key = data.get('key', '')
-    try:
-        deleted = delete_key(db_name, key)
-        return jsonify({'deleted': deleted})
-    except Exception as e:
-        return jsonify({'error': str(e)})
-
-@app.route('/get', methods=['POST'])
-def get_value():
-    data = request.get_json()
-    db_name = data.get('db_name', '')
-    key = data.get('key', '')
-    try:
-        value = get_key_value(db_name, key)
-        return jsonify({'value': value})
-    except Exception as e:
-        return jsonify({'error': str(e)})
-
 @app.route('/get_all', methods=['POST'])
 def get_all():
     data = request.get_json()
@@ -130,43 +138,6 @@ def get_all():
     try:
         items = GetAllKeys(db_name)
         return jsonify({'items': items})
-    except Exception as e:
-        return jsonify({'error': str(e)})
-
-@app.route('/set', methods=['POST'])
-def set_value():
-    data = request.get_json()
-    db_name = data.get('db_name', '')
-    key = data.get('key', '')
-    new_value = data.get('new_value', '')
-    try:
-        affected = SetKeyValue(db_name, key, new_value)
-        return jsonify({'affected': affected})
-    except Exception as e:
-        return jsonify({'error': str(e)})
-
-@app.route('/delete_db', methods=['POST'])
-def delete_db():
-    from db_delete import DatabaseDelete
-    data = request.get_json()
-    db_name = data.get('db_name', '')
-    try:
-        path = DatabaseDelete(db_name)
-        return jsonify({'path': path})
-    except Exception as e:
-        return jsonify({'error': str(e)})
-
-@app.route('/update_vis', methods=['POST'])
-def update_vis():
-    data = request.get_json()
-    db_name = data.get('db_name', '')
-    key = data.get('key', '')
-    vis = data.get('vis')
-    if vis is None:
-        return jsonify({'error': '缺少 vis 参数'})
-    try:
-        affected = UpdateVis(db_name, key, int(vis))
-        return jsonify({'affected': affected})
     except Exception as e:
         return jsonify({'error': str(e)})
 
@@ -185,44 +156,75 @@ def random_pick():
     try:
         conn = sqlite3.connect(db_path)
         c = conn.cursor()
-        # 只选取 vis=0 的元素
         c.execute('SELECT key, value, vis FROM key_value WHERE vis = 0 ORDER BY RANDOM() LIMIT 1')
         row = c.fetchone()
         conn.close()
         if row is None:
             return jsonify({'error': '没有可见的元素（vis=0）'})
-        key, value, vis = row   # 解包三个字段
+        key, value, vis = row
         random_char = RandomGet(key) if key else ''
         return jsonify({'key': key, 'value': value, 'vis': vis, 'random_char': random_char})
     except Exception as e:
         return jsonify({'error': str(e)})
-    
-@app.route('/upload_file', methods=['POST'])
-def upload_file():
-    if 'file' not in request.files:
-        return jsonify({'error': '未上传文件'})
-    file = request.files['file']
-    db_name = request.form.get('db_name')
-    if not db_name:
-        return jsonify({'error': '未指定数据库'})
 
+# ----- 敏感路由：需要 Level 2 权限 -----
+@app.route('/delete', methods=['POST'])
+def delete():
+    if g.user_level != 2:
+        return jsonify({'error': '权限不足，仅特权用户可删除'}), 403
+    data = request.get_json()
+    db_name = data.get('db_name', '')
+    key = data.get('key', '')
     try:
-        # 1. 提取文字
-        text = extract_text_from_file(file)
-        if not text:
-            return jsonify({'error': '未能提取到有效文字'})
-        # 2. 调用 AI 解析
-        key_value_list = parse_text_to_key_values(text)
-        # 3. 批量添加
-        added, errors = add_key_values_to_db(db_name, key_value_list)
-        return jsonify({
-            'message': f'添加完成，成功 {added} 条',
-            'total': len(key_value_list),
-            'errors': errors
-        })
+        deleted = delete_key(db_name, key)
+        return jsonify({'deleted': deleted})
     except Exception as e:
         return jsonify({'error': str(e)})
-    
+
+@app.route('/delete_db', methods=['POST'])
+def delete_db():
+    if g.user_level != 2:
+        return jsonify({'error': '权限不足，仅特权用户可删除数据库'}), 403
+    from db_delete import DatabaseDelete
+    data = request.get_json()
+    db_name = data.get('db_name', '')
+    try:
+        path = DatabaseDelete(db_name)
+        return jsonify({'path': path})
+    except Exception as e:
+        return jsonify({'error': str(e)})
+
+@app.route('/set', methods=['POST'])
+def set_value():
+    if g.user_level != 2:
+        return jsonify({'error': '权限不足，仅特权用户可修改值'}), 403
+    data = request.get_json()
+    db_name = data.get('db_name', '')
+    key = data.get('key', '')
+    new_value = data.get('new_value', '')
+    try:
+        affected = SetKeyValue(db_name, key, new_value)
+        return jsonify({'affected': affected})
+    except Exception as e:
+        return jsonify({'error': str(e)})
+
+@app.route('/update_vis', methods=['POST'])
+def update_vis():
+    if g.user_level != 2:
+        return jsonify({'error': '权限不足，仅特权用户可修改可见性'}), 403
+    data = request.get_json()
+    db_name = data.get('db_name', '')
+    key = data.get('key', '')
+    vis = data.get('vis')
+    if vis is None:
+        return jsonify({'error': '缺少 vis 参数'})
+    try:
+        affected = UpdateVis(db_name, key, int(vis))
+        return jsonify({'affected': affected})
+    except Exception as e:
+        return jsonify({'error': str(e)})
+
+# ----- 文件上传（普通用户允许） -----
 @app.route('/upload_file_async', methods=['POST'])
 def upload_file_async():
     if 'file' not in request.files:
@@ -232,13 +234,11 @@ def upload_file_async():
     if not db_name:
         return jsonify({'error': '未指定数据库'})
 
-    # 提前读取文件内容到内存（字节流）
-    file_bytes = file.read()          # bytes
+    file_bytes = file.read()
     filename = file.filename
 
     task_id = str(uuid.uuid4())
     create_task(task_id)
-    # 将字节流和文件名传给后台线程
     thread = threading.Thread(target=process_file_task, args=(task_id, file_bytes, filename, db_name))
     thread.daemon = True
     thread.start()
