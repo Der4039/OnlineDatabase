@@ -1,0 +1,6 @@
+flask
+requests
+Pillow
+easyocr
+pdfplumber
+python-docx
