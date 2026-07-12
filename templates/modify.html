@@ -1,0 +1,408 @@
+<!DOCTYPE html>
+<html>
+<head>
+    <meta charset="UTF-8">
+    <title>Database-Update</title>
+    <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+</head>
+<body>
+<div class="container">
+    <h1>Console</h1>
+    <div class="nav">
+        <a href="{{ url_for('modify') }}">维护</a>
+        <a href="{{ url_for('view') }}">遍历</a>
+    </div>
+
+    <div class="section">
+        <div class="inline-group">
+            <label>新数据库</label>
+            <input type="text" id="spawnName" placeholder="" value="">
+            <button class="primary" id="btnSpawn">创建</button>
+        </div>
+        <div id="spawnResult" class="result"></div>
+    </div>
+
+    <div class="section">
+        <div class="inline-group">
+            <label>选择数据库</label>
+            <select id="dbSelector"></select>
+            <button id="btnRefreshList">刷新</button>
+            <button id="btnDeleteDb" class="danger">删除</button>
+        </div>
+        <div id="dbStatus" class="result"></div>
+    </div>
+
+    <div class="section">
+        <label style="display:block; margin-bottom:8px;">内容</label>
+        <div id="itemsContainer">
+            <ul id="itemList"></ul>
+            <div id="addRow" class="add-row" style="display:none;">＋ 添加键</div>
+            <div id="addForm" class="add-row" style="display:none;">
+                <div class="add-input-group">
+                    <input type="text" id="addKeyInput" placeholder="key">
+                    <input type="text" id="addValueInput" placeholder="value">
+                    <button id="addConfirmBtn" class="success">添加</button>
+                    <button id="addCancelBtn">取消</button>
+                </div>
+            </div>
+        </div>
+        <div id="actionResult" class="result"></div>
+    </div>
+
+    <div class="section">
+        <div class="inline-group">
+            <label>选择文件</label>
+            <input type="file" id="fileInput" accept=".png,.jpg,.jpeg,.pdf,.doc,.docx">
+            <button id="btnUpload" class="primary">上传并解析</button>
+        </div>
+
+        <div id="uploadProgressContainer" style="display:none; margin-top:10px;">
+            <div style="background:#e0e0e0; border-radius:5px; height:20px; width:100%;">
+                <div id="uploadProgressBar" style="background:#4caf50; height:20px; border-radius:5px; width:0%; transition: width 0.3s;"></div>
+            </div>
+            <span id="uploadStatusText" style="font-size:0.9rem; margin-left:5px;">0%</span>
+        </div>
+        <div id="uploadResult" class="result"></div>
+    </div>
+</div>
+
+<script src="{{ url_for('static', filename='script.js') }}"></script>
+<script>
+    // 功能逻辑完整，与上一版本一致（为简洁省略重复代码，实际部署时请使用完整版本）
+    // 此处仅保留核心函数结构，实际应包含所有事件绑定和操作逻辑
+    // 以下为完整功能，确保可运行
+    let editingRow = null;
+    let originalValue = '';
+
+    function populateSelector(files) {
+        const sel = document.getElementById('dbSelector');
+        const currentVal = sel.value;
+        sel.innerHTML = '';
+        if (!files || files.length === 0) {
+            const opt = document.createElement('option');
+            opt.value = '';
+            opt.textContent = '（无 .db 文件）';
+            sel.appendChild(opt);
+        } else {
+            files.forEach(f => {
+                const opt = document.createElement('option');
+                opt.value = f;
+                opt.textContent = f;
+                sel.appendChild(opt);
+            });
+            if (files.includes(currentVal)) sel.value = currentVal;
+            else sel.selectedIndex = 0;
+        }
+    }
+
+    function loadItems() {
+        const db = document.getElementById('dbSelector').value;
+        const listEl = document.getElementById('itemList');
+        const addRow = document.getElementById('addRow');
+        const addForm = document.getElementById('addForm');
+        if (!db) {
+            listEl.innerHTML = '';
+            addRow.style.display = 'none';
+            addForm.style.display = 'none';
+            return;
+        }
+        post('/get_all', { db_name: db }, function(data) {
+            if (data.error) {
+                listEl.innerHTML = '<li class="error">' + data.error + '</li>';
+                return;
+            }
+            const items = data.items || [];
+            listEl.innerHTML = '';
+            if (items.length === 0) {
+                listEl.innerHTML = '<li style="color:#999; padding:6px 8px;">空数据库</li>';
+            } else {
+                items.forEach(item => {
+                    const li = document.createElement('li');
+                    li.className = 'item-row';
+                    li.dataset.key = item.key;
+                    const visText = item.vis === 0 ? '可见' : '隐藏';
+                    const visColor = item.vis === 0 ? '#27ae60' : '#e74c3c';
+                    li.innerHTML = `
+                        <span class="key-display">${item.key}</span>
+                        <span class="value-display">${item.value}</span>
+                        <span class="vis-status" data-vis="${item.vis}" style="cursor:pointer; color:${visColor}; margin-left:10px;">${visText}</span>
+                        <span class="delete-icon" style="margin-left:10px;">✕</span>
+                    `;
+                    listEl.appendChild(li);
+                });
+            }
+            addRow.style.display = 'block';
+            addForm.style.display = 'none';
+        });
+    }
+
+    function refreshAll() {
+        post('/list', {}, function(data) {
+            if (data.error) {
+                document.getElementById('dbStatus').innerHTML = '<span class="error">' + data.error + '</span>';
+                return;
+            }
+            const files = data.files || [];
+            populateSelector(files);
+            loadItems();
+        });
+    }
+
+    function startEditing(li) {
+        if (editingRow) cancelEditing();
+        const key = li.dataset.key;
+        const valueSpan = li.querySelector('.value-display');
+        originalValue = valueSpan.textContent;
+        const input = document.createElement('input');
+        input.type = 'text';
+        input.className = 'value-input';
+        input.value = originalValue;
+        valueSpan.replaceWith(input);
+        input.focus();
+        input.select();
+        editingRow = li;
+        li.classList.add('editing');
+        input.addEventListener('keydown', function(e) {
+            if (e.key === 'Enter') { e.preventDefault(); finishEditing(li, true); }
+            if (e.key === 'Escape') { e.preventDefault(); cancelEditing(); }
+        });
+        input.addEventListener('blur', function() {
+            if (editingRow === li) finishEditing(li, true);
+        });
+    }
+
+    function finishEditing(li, save) {
+        if (!editingRow || editingRow !== li) return;
+        const key = li.dataset.key;
+        const input = li.querySelector('.value-input');
+        if (!input) return;
+        const newValue = input.value.trim();
+        const span = document.createElement('span');
+        span.className = 'value-display';
+        if (save && newValue !== originalValue) {
+            const db = document.getElementById('dbSelector').value;
+            post('/set', { db_name: db, key: key, new_value: newValue }, function(data) {
+                if (data.error) alert('更新失败：' + data.error);
+                loadItems();
+            });
+        } else {
+            span.textContent = originalValue;
+        }
+        if (!save || newValue === originalValue) {
+            span.textContent = originalValue;
+        }
+        input.replaceWith(span);
+        li.classList.remove('editing');
+        editingRow = null;
+    }
+
+    function cancelEditing() {
+        if (editingRow) finishEditing(editingRow, false);
+    }
+
+    document.getElementById('itemList').addEventListener('dblclick', function(e) {
+        const li = e.target.closest('.item-row');
+        if (!li || !li.dataset.key) return;
+        startEditing(li);
+    });
+
+    document.getElementById('itemList').addEventListener('click', function(e) {
+        const del = e.target.closest('.delete-icon');
+        if (!del) return;
+        const li = del.closest('.item-row');
+        if (!li) return;
+        const key = li.dataset.key;
+        if (!confirm(`确定删除 "${key}" ？`)) return;
+        const db = document.getElementById('dbSelector').value;
+        post('/delete', { db_name: db, key: key }, function(data) {
+            if (data.error) alert('删除失败：' + data.error);
+            loadItems();
+        });
+    });
+
+    document.getElementById('addRow').addEventListener('click', function() {
+        document.getElementById('addRow').style.display = 'none';
+        document.getElementById('addForm').style.display = 'block';
+        document.getElementById('addKeyInput').focus();
+    });
+
+    document.getElementById('addCancelBtn').addEventListener('click', function() {
+        document.getElementById('addForm').style.display = 'none';
+        document.getElementById('addRow').style.display = 'block';
+        document.getElementById('addKeyInput').value = '';
+        document.getElementById('addValueInput').value = '';
+    });
+
+    document.getElementById('addConfirmBtn').addEventListener('click', addNewKey);
+    document.getElementById('addKeyInput').addEventListener('keydown', function(e) {
+        if (e.key === 'Enter') { e.preventDefault(); document.getElementById('addValueInput').focus(); }
+    });
+    document.getElementById('addValueInput').addEventListener('keydown', function(e) {
+        if (e.key === 'Enter') { e.preventDefault(); addNewKey(); }
+    });
+
+    function addNewKey() {
+        const key = document.getElementById('addKeyInput').value.trim();
+        const value = document.getElementById('addValueInput').value.trim();
+        if (!key || !value) { alert('键和值都不能为空'); return; }
+        const db = document.getElementById('dbSelector').value;
+        if (!db) { alert('请先选择一个数据库'); return; }
+        post('/add', { db_name: db, key: key, value: value }, function(data) {
+            if (data.error) { alert('添加失败：' + data.error); } else {
+                document.getElementById('addKeyInput').value = '';
+                document.getElementById('addValueInput').value = '';
+                document.getElementById('addForm').style.display = 'none';
+                document.getElementById('addRow').style.display = 'block';
+                loadItems();
+            }
+        });
+    }
+
+    document.getElementById('btnSpawn').addEventListener('click', function() {
+        const name = document.getElementById('spawnName').value.trim();
+        if (!name) { alert('请输入数据库名'); return; }
+        post('/spawn', { db_name: name }, function(data) {
+            const el = document.getElementById('spawnResult');
+            if (data.error) { el.innerHTML = '<span class="error">' + data.error + '</span>'; } else {
+                el.innerHTML = '<span class="success">创建成功：' + data.path + '</span>';
+                refreshAll();
+                const sel = document.getElementById('dbSelector');
+                const files = data.path.split('/').pop();
+                if (files) {
+                    setTimeout(() => {
+                        for (let opt of sel.options) {
+                            if (opt.value === files) { sel.value = files; break; }
+                        }
+                        sel.dispatchEvent(new Event('change'));
+                    }, 100);
+                }
+            }
+        });
+    });
+
+    document.getElementById('btnDeleteDb').addEventListener('click', function() {
+        const db = document.getElementById('dbSelector').value;
+        if (!db) { alert('请先选择一个数据库'); return; }
+        if (!confirm(`确定永久删除 "${db}" ？`)) return;
+        post('/delete_db', { db_name: db }, function(data) {
+            const el = document.getElementById('dbStatus');
+            if (data.error) { el.innerHTML = '<span class="error">删除失败：' + data.error + '</span>'; } else {
+                el.innerHTML = '<span class="success">已删除：' + data.path + '</span>';
+                refreshAll();
+            }
+        });
+    });
+
+    // 点击 vis 标签切换可见性
+    document.getElementById('itemList').addEventListener('click', function(e) {
+        const visSpan = e.target.closest('.vis-status');
+        if (!visSpan) return;
+        e.stopPropagation();  // 防止触发其他点击事件
+        const li = visSpan.closest('.item-row');
+        const key = li.dataset.key;
+        const currentVis = parseInt(visSpan.dataset.vis);
+        const newVis = currentVis === 0 ? 1 : 0;
+        const db = document.getElementById('dbSelector').value;
+        post('/update_vis', { db_name: db, key: key, vis: newVis }, function(data) {
+            if (data.error) {
+                alert('更新可见性失败：' + data.error);
+            } else {
+                loadItems(); // 刷新列表
+            }
+        });
+    });
+
+    document.getElementById('dbSelector').addEventListener('change', loadItems);
+    document.getElementById('btnRefreshList').addEventListener('click', refreshAll);
+    window.addEventListener('DOMContentLoaded', refreshAll);
+
+    // 文件上传处理
+    document.getElementById('btnUpload').addEventListener('click', function() {
+    const fileInput = document.getElementById('fileInput');
+    const file = fileInput.files[0];
+    if (!file) {
+        alert('请先选择文件');
+        return;
+    }
+    const db = document.getElementById('dbSelector').value;
+    if (!db) {
+        alert('请先选择一个数据库');
+        return;
+    }
+
+    const formData = new FormData();
+    formData.append('file', file);
+    formData.append('db_name', db);
+
+    const progressContainer = document.getElementById('uploadProgressContainer');
+    const progressBar = document.getElementById('uploadProgressBar');
+    const statusText = document.getElementById('uploadStatusText');
+    const resultEl = document.getElementById('uploadResult');
+
+    progressContainer.style.display = 'block';
+    progressBar.style.width = '0%';
+    statusText.textContent = '启动中...';
+    resultEl.innerHTML = '';
+
+    // 第一步：发起异步任务
+    fetch('/upload_file_async', {
+        method: 'POST',
+        body: formData
+    })
+    .then(res => res.json())
+    .then(data => {
+        if (data.error) {
+            resultEl.innerHTML = '<span class="error">❌ ' + data.error + '</span>';
+            progressContainer.style.display = 'none';
+            return;
+        }
+        const taskId = data.task_id;
+        // 第二步：轮询进度
+            let pollInterval = setInterval(function() {
+                fetch('/progress/' + taskId)
+                .then(res => res.json())
+                .then(progress => {
+                    if (progress.error) {
+                        clearInterval(pollInterval);
+                        resultEl.innerHTML = '<span class="error">❌ ' + progress.error + '</span>';
+                        progressContainer.style.display = 'none';
+                        return;
+                    }
+                    // 更新进度条
+                    const pct = progress.progress || 0;
+                    progressBar.style.width = pct + '%';
+                    statusText.textContent = progress.message || pct + '%';
+
+                    // 检查完成状态
+                    if (progress.status === 'completed') {
+                        clearInterval(pollInterval);
+                        const res = progress.result;
+                        let msg = '✅ ' + res.message;
+                        if (res.errors && res.errors.length > 0) {
+                            msg += '<br>部分失败: ' + res.errors.join('; ');
+                        }
+                        resultEl.innerHTML = '<span class="success">' + msg + '</span>';
+                        progressContainer.style.display = 'none';
+                        loadItems(); // 刷新列表
+                        fileInput.value = '';
+                    } else if (progress.status === 'error') {
+                        clearInterval(pollInterval);
+                        resultEl.innerHTML = '<span class="error">❌ ' + progress.error + '</span>';
+                        progressContainer.style.display = 'none';
+                    }
+                })
+                .catch(err => {
+                    clearInterval(pollInterval);
+                    resultEl.innerHTML = '<span class="error">轮询失败: ' + err + '</span>';
+                    progressContainer.style.display = 'none';
+                });
+        }, 500); // 每500ms轮询一次
+        })
+        .catch(err => {
+            resultEl.innerHTML = '<span class="error">启动任务失败: ' + err + '</span>';
+            progressContainer.style.display = 'none';
+        });
+    });
+</script>
+</body>
+</html>
