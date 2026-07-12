@@ -27,7 +27,9 @@
             <label>选择数据库</label>
             <select id="dbSelector"></select>
             <button id="btnRefreshList">刷新</button>
+            {% if user_level == 2 %}
             <button id="btnDeleteDb" class="danger">删除</button>
+            {% endif %}
         </div>
         <div id="dbStatus" class="result"></div>
     </div>
@@ -68,9 +70,9 @@
 
 <script src="{{ url_for('static', filename='script.js') }}"></script>
 <script>
-    // 功能逻辑完整，与上一版本一致（为简洁省略重复代码，实际部署时请使用完整版本）
-    // 此处仅保留核心函数结构，实际应包含所有事件绑定和操作逻辑
-    // 以下为完整功能，确保可运行
+    // 将后端注入的 user_level 暴露给 JavaScript
+    const currentUserLevel = {{ user_level }};
+
     let editingRow = null;
     let originalValue = '';
 
@@ -122,11 +124,15 @@
                     li.dataset.key = item.key;
                     const visText = item.vis === 0 ? '可见' : '隐藏';
                     const visColor = item.vis === 0 ? '#27ae60' : '#e74c3c';
+                    let deleteIcon = '';
+                    if (currentUserLevel === 2) {
+                        deleteIcon = `<span class="delete-icon" style="margin-left:10px;">✕</span>`;
+                    }
                     li.innerHTML = `
                         <span class="key-display">${item.key}</span>
                         <span class="value-display">${item.value}</span>
                         <span class="vis-status" data-vis="${item.vis}" style="cursor:pointer; color:${visColor}; margin-left:10px;">${visText}</span>
-                        <span class="delete-icon" style="margin-left:10px;">✕</span>
+                        ${deleteIcon}
                     `;
                     listEl.appendChild(li);
                 });
@@ -149,6 +155,10 @@
     }
 
     function startEditing(li) {
+        if (currentUserLevel !== 2) {
+            alert('无权限编辑');
+            return;
+        }
         if (editingRow) cancelEditing();
         const key = li.dataset.key;
         const valueSpan = li.querySelector('.value-display');
@@ -208,16 +218,44 @@
 
     document.getElementById('itemList').addEventListener('click', function(e) {
         const del = e.target.closest('.delete-icon');
-        if (!del) return;
-        const li = del.closest('.item-row');
-        if (!li) return;
-        const key = li.dataset.key;
-        if (!confirm(`确定删除 "${key}" ？`)) return;
-        const db = document.getElementById('dbSelector').value;
-        post('/delete', { db_name: db, key: key }, function(data) {
-            if (data.error) alert('删除失败：' + data.error);
-            loadItems();
-        });
+        if (del) {
+            if (currentUserLevel !== 2) {
+                alert('无权限删除');
+                return;
+            }
+            const li = del.closest('.item-row');
+            if (!li) return;
+            const key = li.dataset.key;
+            if (!confirm(`确定删除 "${key}" ？`)) return;
+            const db = document.getElementById('dbSelector').value;
+            post('/delete', { db_name: db, key: key }, function(data) {
+                if (data.error) alert('删除失败：' + data.error);
+                loadItems();
+            });
+            return;
+        }
+
+        // 点击 vis 标签切换
+        const visSpan = e.target.closest('.vis-status');
+        if (visSpan) {
+            if (currentUserLevel !== 2) {
+                alert('无权限修改可见性');
+                return;
+            }
+            e.stopPropagation();
+            const li = visSpan.closest('.item-row');
+            const key = li.dataset.key;
+            const currentVis = parseInt(visSpan.dataset.vis);
+            const newVis = currentVis === 0 ? 1 : 0;
+            const db = document.getElementById('dbSelector').value;
+            post('/update_vis', { db_name: db, key: key, vis: newVis }, function(data) {
+                if (data.error) {
+                    alert('更新可见性失败：' + data.error);
+                } else {
+                    loadItems();
+                }
+            });
+        }
     });
 
     document.getElementById('addRow').addEventListener('click', function() {
@@ -281,6 +319,10 @@
     });
 
     document.getElementById('btnDeleteDb').addEventListener('click', function() {
+        if (currentUserLevel !== 2) {
+            alert('无权限删除数据库');
+            return;
+        }
         const db = document.getElementById('dbSelector').value;
         if (!db) { alert('请先选择一个数据库'); return; }
         if (!confirm(`确定永久删除 "${db}" ？`)) return;
@@ -293,71 +335,50 @@
         });
     });
 
-    // 点击 vis 标签切换可见性
-    document.getElementById('itemList').addEventListener('click', function(e) {
-        const visSpan = e.target.closest('.vis-status');
-        if (!visSpan) return;
-        e.stopPropagation();  // 防止触发其他点击事件
-        const li = visSpan.closest('.item-row');
-        const key = li.dataset.key;
-        const currentVis = parseInt(visSpan.dataset.vis);
-        const newVis = currentVis === 0 ? 1 : 0;
-        const db = document.getElementById('dbSelector').value;
-        post('/update_vis', { db_name: db, key: key, vis: newVis }, function(data) {
-            if (data.error) {
-                alert('更新可见性失败：' + data.error);
-            } else {
-                loadItems(); // 刷新列表
-            }
-        });
-    });
-
     document.getElementById('dbSelector').addEventListener('change', loadItems);
     document.getElementById('btnRefreshList').addEventListener('click', refreshAll);
     window.addEventListener('DOMContentLoaded', refreshAll);
 
     // 文件上传处理
     document.getElementById('btnUpload').addEventListener('click', function() {
-    const fileInput = document.getElementById('fileInput');
-    const file = fileInput.files[0];
-    if (!file) {
-        alert('请先选择文件');
-        return;
-    }
-    const db = document.getElementById('dbSelector').value;
-    if (!db) {
-        alert('请先选择一个数据库');
-        return;
-    }
-
-    const formData = new FormData();
-    formData.append('file', file);
-    formData.append('db_name', db);
-
-    const progressContainer = document.getElementById('uploadProgressContainer');
-    const progressBar = document.getElementById('uploadProgressBar');
-    const statusText = document.getElementById('uploadStatusText');
-    const resultEl = document.getElementById('uploadResult');
-
-    progressContainer.style.display = 'block';
-    progressBar.style.width = '0%';
-    statusText.textContent = '启动中...';
-    resultEl.innerHTML = '';
-
-    // 第一步：发起异步任务
-    fetch('/upload_file_async', {
-        method: 'POST',
-        body: formData
-    })
-    .then(res => res.json())
-    .then(data => {
-        if (data.error) {
-            resultEl.innerHTML = '<span class="error">❌ ' + data.error + '</span>';
-            progressContainer.style.display = 'none';
+        const fileInput = document.getElementById('fileInput');
+        const file = fileInput.files[0];
+        if (!file) {
+            alert('请先选择文件');
             return;
         }
-        const taskId = data.task_id;
-        // 第二步：轮询进度
+        const db = document.getElementById('dbSelector').value;
+        if (!db) {
+            alert('请先选择一个数据库');
+            return;
+        }
+
+        const formData = new FormData();
+        formData.append('file', file);
+        formData.append('db_name', db);
+
+        const progressContainer = document.getElementById('uploadProgressContainer');
+        const progressBar = document.getElementById('uploadProgressBar');
+        const statusText = document.getElementById('uploadStatusText');
+        const resultEl = document.getElementById('uploadResult');
+
+        progressContainer.style.display = 'block';
+        progressBar.style.width = '0%';
+        statusText.textContent = '启动中...';
+        resultEl.innerHTML = '';
+
+        fetch('/upload_file_async', {
+            method: 'POST',
+            body: formData
+        })
+        .then(res => res.json())
+        .then(data => {
+            if (data.error) {
+                resultEl.innerHTML = '<span class="error">❌ ' + data.error + '</span>';
+                progressContainer.style.display = 'none';
+                return;
+            }
+            const taskId = data.task_id;
             let pollInterval = setInterval(function() {
                 fetch('/progress/' + taskId)
                 .then(res => res.json())
@@ -368,12 +389,10 @@
                         progressContainer.style.display = 'none';
                         return;
                     }
-                    // 更新进度条
                     const pct = progress.progress || 0;
                     progressBar.style.width = pct + '%';
                     statusText.textContent = progress.message || pct + '%';
 
-                    // 检查完成状态
                     if (progress.status === 'completed') {
                         clearInterval(pollInterval);
                         const res = progress.result;
@@ -383,7 +402,7 @@
                         }
                         resultEl.innerHTML = '<span class="success">' + msg + '</span>';
                         progressContainer.style.display = 'none';
-                        loadItems(); // 刷新列表
+                        loadItems();
                         fileInput.value = '';
                     } else if (progress.status === 'error') {
                         clearInterval(pollInterval);
@@ -396,7 +415,7 @@
                     resultEl.innerHTML = '<span class="error">轮询失败: ' + err + '</span>';
                     progressContainer.style.display = 'none';
                 });
-        }, 500); // 每500ms轮询一次
+            }, 500);
         })
         .catch(err => {
             resultEl.innerHTML = '<span class="error">启动任务失败: ' + err + '</span>';
